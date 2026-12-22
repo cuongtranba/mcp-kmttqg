@@ -1,0 +1,35 @@
+{
+  "name": "@cuongtran001/mcp-kmttqg",
+  "version": "0.1.0",
+  "description": "MCP server for kmttqg.vietrade.gov.vn (Vietnam Grand Sale promotions, news and videos from VIETRADE), built with mcp-anything. Read-only; no account needed.",
+  "license": "Apache-2.0",
+  "type": "module",
+  "bin": {
+    "mcp-kmttqg": "bin/serve.ts"
+  },
+  "files": [
+    "bin",
+    "manifest.json",
+    "README.md",
+    "LICENSE"
+  ],
+  "keywords": [
+    "mcp",
+    "model-context-protocol",
+    "mcp-anything",
+    "kmttqg",
+    "vietrade",
+    "vietnam-grand-sale",
+    "khuyen-mai"
+  ],
+  "engines": {
+    "bun": ">=1.4.0"
+  },
+  "scripts": {
+    "check": "bun test",
+    "test": "bun test"
+  },
+  "dependencies": {
+    "@cuongtran001/mcp-anything": "^0.6.0"
+  }
+}

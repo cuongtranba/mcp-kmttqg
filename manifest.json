@@ -1,0 +1,863 @@
+{
+  "manifestVersion": 1,
+  "site": {
+    "id": "kmttqg",
+    "name": "Khuyến mại tập trung quốc gia (VIETRADE)",
+    "version": "0.1.2",
+    "origins": [
+      "https://kmttqg.vietrade.gov.vn"
+    ],
+    "startUrl": "https://kmttqg.vietrade.gov.vn/gioi-thieu"
+  },
+  "limits": {
+    "minIntervalMs": 3000,
+    "jitterMs": 2000,
+    "maxPerHour": 120,
+    "maxWritesPerHour": 1
+  },
+  "tools": [
+    {
+      "name": "search_promotions",
+      "description": "Search the promotion programmes registered with VIETRADE (Cục Xúc tiến thương mại) for Vietnam Grand Sale and the rest of the year, newest start date first. Returns title, organizer, dates, status, location and the slug for get_promotion. All inputs are optional and combine. The site returns at most 100 matches: when total is higher, narrow the search.",
+      "effect": "read",
+      "idempotent": true,
+      "input": {
+        "type": "object",
+        "properties": {
+          "query": {
+            "type": "string",
+            "minLength": 1,
+            "description": "Words from the programme title or the company name; accents are optional (\"sữa\" and \"sua\" match the same)"
+          },
+          "province": {
+            "type": "string",
+            "minLength": 1,
+            "description": "Province or city name without a prefix: \"Hà Nội\", \"Hồ Chí Minh\" (not \"TP. Hồ Chí Minh\"), \"Đà Nẵng\". Matches only programmes that name it: nationwide ones are listed as \"Toàn quốc\", so search that too."
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "ongoing",
+              "upcoming",
+              "ended"
+            ]
+          },
+          "limit": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 100,
+            "description": "Programmes to return (default 20)"
+          }
+        },
+        "additionalProperties": false
+      },
+      "output": {
+        "type": "object",
+        "properties": {
+          "total": {
+            "type": "number",
+            "description": "Matches on the site, before limit"
+          },
+          "items": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "title": {
+                  "type": "string"
+                },
+                "slug": {
+                  "type": "string",
+                  "description": "Pass it to get_promotion"
+                },
+                "url": {
+                  "type": "string"
+                },
+                "organizer": {
+                  "type": "string"
+                },
+                "startDate": {
+                  "type": "string",
+                  "description": "YYYY-MM-DD"
+                },
+                "endDate": {
+                  "type": "string",
+                  "description": "YYYY-MM-DD"
+                },
+                "status": {
+                  "type": "string",
+                  "enum": [
+                    "ongoing",
+                    "upcoming",
+                    "ended"
+                  ],
+                  "description": "From the dates, as of today in Vietnam"
+                },
+                "location": {
+                  "type": "string",
+                  "description": "Provinces, or \"Toàn quốc\" for nationwide"
+                }
+              },
+              "required": [
+                "title",
+                "slug",
+                "url",
+                "startDate",
+                "endDate",
+                "status",
+                "location"
+              ]
+            }
+          }
+        },
+        "required": [
+          "total",
+          "items"
+        ]
+      },
+      "strategies": [
+        {
+          "kind": "request",
+          "request": {
+            "method": "GET",
+            "url": "https://kmttqg.vietrade.gov.vn/khuyen-mai",
+            "query": {
+              "q": "{{query}}",
+              "province": "{{province}}",
+              "status": "{{status}}"
+            }
+          },
+          "response": {
+            "format": "html"
+          },
+          "extract": {
+            "js": "// The page carries its data as Next.js flight rows; read one JSON array out of them.\nconst flight = [...doc.scripts].map((s) => /^self\\.__next_f\\.push\\((\\[1,[\\s\\S]*\\])\\)\\s*;?$/.exec(s.textContent.trim())).filter(Boolean).map((m) => JSON.parse(m[1])[1]).join('');\nconst readArray = (key) => {\n  const at = flight.indexOf('\"' + key + '\":[');\n  if (at < 0) throw new Error('the page has no ' + key + ' data');\n  const from = at + key.length + 3;\n  let depth = 0;\n  let quoted = false;\n  for (let i = from; i < flight.length; i++) {\n    const c = flight[i];\n    if (quoted) {\n      if (c === '\\\\') i++;\n      else if (c === '\"') quoted = false;\n    } else if (c === '\"') quoted = true;\n    else if (c === '[' || c === '{') depth++;\n    else if ((c === ']' || c === '}') && --depth === 0) return JSON.parse(flight.slice(from, i + 1));\n  }\n  throw new Error('the ' + key + ' data is cut off');\n};\n// \"$undefined\" is a missing value and \"$1f\" points at a long text stored in its own row (1f:T<bytes>,<text>).\nconst text = (v) => {\n  if (typeof v !== 'string' || v === '$undefined') return '';\n  const ref = /^\\$([0-9a-f]+)$/.exec(v);\n  if (!ref) return (v.startsWith('$$') ? v.slice(1) : v).trim();\n  const row = new RegExp('(?:^|\\\\n)' + ref[1] + ':T([0-9a-f]+),').exec(flight);\n  if (!row) return '';\n  const start = row.index + row[0].length;\n  return new TextDecoder().decode(new TextEncoder().encode(flight.slice(start)).slice(0, parseInt(row[1], 16))).trim();\n};\n// The site's own status labels lag behind the dates, so compare the dates with today in Vietnam.\nconst today = new Date(Date.now() + 7 * 3600 * 1000).toISOString().slice(0, 10);\nconst statusOf = (start, end) => (end && end < today ? 'ended' : start && start > today ? 'upcoming' : 'ongoing');\nconst all = readArray('initialPromotions').sort((a, b) => (a.start_date < b.start_date ? 1 : a.start_date > b.start_date ? -1 : 0));\nconst total = /\"totalCount\":(\\d+)/.exec(flight);\nconst items = all.slice(0, params.limit || 20).map((p) => ({\n  title: text(p.title),\n  slug: p.slug,\n  url: 'https://kmttqg.vietrade.gov.vn/khuyen-mai/' + p.slug,\n  organizer: text(p.organizer),\n  startDate: text(p.start_date),\n  endDate: text(p.end_date),\n  status: statusOf(text(p.start_date), text(p.end_date)),\n  location: text(p.province),\n}));\nreturn { total: total ? Number(total[1]) : all.length, items };"
+          }
+        },
+        {
+          "kind": "ui",
+          "steps": [
+            {
+              "open": "https://kmttqg.vietrade.gov.vn/khuyen-mai?q={{query}}&province={{province}}&status={{status}}"
+            },
+            {
+              "wait": {
+                "target": {
+                  "css": "main p > strong"
+                }
+              }
+            },
+            {
+              "extract": {
+                "js": "const doc = document;\nconst clean = (s) => (s || '').replace(/\\s+/g, ' ').trim();\nconst iso = (s) => { const m = /(\\d{2})\\/(\\d{2})\\/(\\d{4})/.exec(s || ''); return m ? m[3] + '-' + m[2] + '-' + m[1] : ''; };\n// The site's own status labels lag behind the dates, so compare the dates with today in Vietnam.\nconst today = new Date(Date.now() + 7 * 3600 * 1000).toISOString().slice(0, 10);\nconst statusOf = (start, end) => (end && end < today ? 'ended' : start && start > today ? 'upcoming' : 'ongoing');\nconst cards = [...doc.querySelectorAll('main article')].filter((a) => a.querySelector('h4 a[href^=\"/khuyen-mai/\"]'));\nconst count = [...doc.querySelectorAll('main p > strong')].map((e) => clean(e.textContent)).find((s) => /^\\d+$/.test(s));\nconst items = cards.slice(0, params.limit || 20).map((card) => {\n  const link = card.querySelector('h4 a');\n  const dates = [...card.querySelectorAll('span')].map((e) => clean(e.textContent)).find((s) => /^\\d{2}\\/\\d{2}\\/\\d{4}/.test(s)) || '';\n  const place = card.querySelector('span[title]');\n  const [startDate, endDate] = [iso(dates), iso(dates.slice(10))];\n  return {\n    title: clean(link.textContent),\n    slug: new URL(link.href).pathname.split('/').pop(),\n    url: link.href,\n    startDate,\n    endDate,\n    status: statusOf(startDate, endDate),\n    location: place ? clean(place.getAttribute('title')) : '',\n  };\n});\nreturn { total: count ? Number(count) : cards.length, items };"
+              }
+            }
+          ]
+        }
+      ],
+      "evals": [
+        {
+          "name": "finds dairy promotions typed without accents",
+          "input": {
+            "query": "sua"
+          },
+          "expect": [
+            {
+              "path": "items",
+              "minItems": 1
+            },
+            {
+              "path": "items[].title",
+              "nonEmpty": true
+            },
+            {
+              "path": "items[].slug",
+              "matches": "^[a-z0-9-]+$"
+            },
+            {
+              "path": "items[].endDate",
+              "matches": "^\\d{4}-\\d{2}-\\d{2}$"
+            },
+            {
+              "path": "total",
+              "type": "number"
+            }
+          ]
+        },
+        {
+          "name": "lists only ended promotions",
+          "input": {
+            "status": "ended",
+            "limit": 5
+          },
+          "expect": [
+            {
+              "path": "items",
+              "minItems": 1,
+              "maxItems": 5
+            },
+            {
+              "path": "items[].status",
+              "matches": "^ended$"
+            }
+          ]
+        },
+        {
+          "name": "lists promotions that name a province",
+          "input": {
+            "province": "Hà Nội",
+            "limit": 5
+          },
+          "expect": [
+            {
+              "path": "items",
+              "minItems": 1
+            },
+            {
+              "path": "items[].location",
+              "matches": "Hà Nội"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "get_promotion",
+      "description": "One promotion programme by slug (from search_promotions): organizer, dates, status, location, what is offered and to whom, and the attached confirmation document when there is one.",
+      "effect": "read",
+      "idempotent": true,
+      "input": {
+        "type": "object",
+        "properties": {
+          "slug": {
+            "type": "string",
+            "minLength": 1,
+            "pattern": "^[a-z0-9-]+$",
+            "description": "From search_promotions, or the last part of a /khuyen-mai/ URL"
+          }
+        },
+        "required": [
+          "slug"
+        ],
+        "additionalProperties": false
+      },
+      "output": {
+        "type": "object",
+        "properties": {
+          "title": {
+            "type": "string"
+          },
+          "slug": {
+            "type": "string"
+          },
+          "url": {
+            "type": "string"
+          },
+          "type": {
+            "type": "string",
+            "description": "Programme type, in Vietnamese"
+          },
+          "organizer": {
+            "type": "string"
+          },
+          "startDate": {
+            "type": "string",
+            "description": "YYYY-MM-DD"
+          },
+          "endDate": {
+            "type": "string",
+            "description": "YYYY-MM-DD"
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "ongoing",
+              "upcoming",
+              "ended"
+            ],
+            "description": "From the dates, as of today in Vietnam"
+          },
+          "location": {
+            "type": "string"
+          },
+          "details": {
+            "type": "array",
+            "description": "Labelled facts as the site shows them: Hình thức (kind of offer), Đối tượng (who gets it), Sản phẩm (products), Lưu ý (notes). Often empty.",
+            "items": {
+              "type": "object",
+              "properties": {
+                "label": {
+                  "type": "string"
+                },
+                "value": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "label",
+                "value"
+              ]
+            }
+          },
+          "attachments": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "URLs of attached files, usually the PDF of the confirmed registration"
+          },
+          "views": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "description": "View count shown by the site"
+          }
+        },
+        "required": [
+          "title",
+          "slug",
+          "url",
+          "organizer",
+          "startDate",
+          "endDate",
+          "status",
+          "location",
+          "details",
+          "attachments"
+        ]
+      },
+      "strategies": [
+        {
+          "kind": "request",
+          "request": {
+            "method": "GET",
+            "url": "https://kmttqg.vietrade.gov.vn/khuyen-mai/{{slug}}"
+          },
+          "response": {
+            "format": "html"
+          },
+          "extract": {
+            "js": "// The page is streamed: late parts sit in hidden #S:n blocks that a script moves to their <template id=\"P:n\"> (or B:n). Do the same here.\nfor (let t; (t = [...doc.querySelectorAll('template[id^=\"P:\"], template[id^=\"B:\"]')].find((e) => doc.getElementById('S:' + e.id.slice(2)))); ) {\n  const part = doc.getElementById('S:' + t.id.slice(2));\n  t.replaceWith(...part.childNodes);\n  part.remove();\n}\nconst clean = (s) => (s || '').replace(/\\s+/g, ' ').trim();\nconst iso = (s) => { const m = /(\\d{2})\\/(\\d{2})\\/(\\d{4})/.exec(s || ''); return m ? m[3] + '-' + m[2] + '-' + m[1] : ''; };\n// The site's own status labels lag behind the dates, so compare the dates with today in Vietnam.\nconst today = new Date(Date.now() + 7 * 3600 * 1000).toISOString().slice(0, 10);\nconst statusOf = (start, end) => (end && end < today ? 'ended' : start && start > today ? 'upcoming' : 'ongoing');\nconst h1 = doc.querySelector('main header h1, [id^=\"S:\"] header h1');\nconst facts = [...doc.querySelectorAll('aside dl > div')].map((d) => ({ label: clean(d.querySelector('dt')?.textContent), value: clean(d.querySelector('dd')?.textContent) }));\nif (!h1 || facts.length < 3) throw new Error('no promotion with slug \"' + params.slug + '\"');\nconst header = h1.closest('header');\nconst tags = [...header.querySelectorAll('span:not([aria-hidden])')].map((e) => clean(e.textContent));\nconst [organizer, dates, place, ...notes] = facts;\nconst [startDate, endDate] = [iso(dates.value), iso(dates.value.slice(10))];\nconst views = tags.map((t) => /^([\\d.,]+) lượt xem$/.exec(t)).find(Boolean);\nreturn {\n  title: clean(h1.textContent),\n  slug: params.slug,\n  url: 'https://kmttqg.vietrade.gov.vn/khuyen-mai/' + params.slug,\n  type: tags[0] || '',\n  organizer: organizer.value,\n  startDate,\n  endDate,\n  status: statusOf(startDate, endDate),\n  location: [...new Set(place.value.replace(/, Việt Nam$/, '').split(/,\\s*/))].join(', '),\n  details: [\n    ...[...doc.querySelectorAll('article dl > div')].map((d) => ({ label: clean(d.querySelector('dt')?.textContent).replace(/:$/, ''), value: clean(d.querySelector('dd')?.textContent) })),\n    ...notes,\n  ],\n  attachments: [...header.querySelectorAll('a[href*=\"/uploads/files/\"]')].map((a) => a.href),\n  views: views ? Number(views[1].replace(/\\D/g, '')) : null,\n};"
+          }
+        },
+        {
+          "kind": "ui",
+          "steps": [
+            {
+              "open": "https://kmttqg.vietrade.gov.vn/khuyen-mai/{{slug}}"
+            },
+            {
+              "wait": {
+                "target": {
+                  "css": "aside dl > div:nth-of-type(3) dd span, .next-error-h1"
+                }
+              }
+            },
+            {
+              "extract": {
+                "js": "const doc = document;\nconst clean = (s) => (s || '').replace(/\\s+/g, ' ').trim();\nconst iso = (s) => { const m = /(\\d{2})\\/(\\d{2})\\/(\\d{4})/.exec(s || ''); return m ? m[3] + '-' + m[2] + '-' + m[1] : ''; };\n// The site's own status labels lag behind the dates, so compare the dates with today in Vietnam.\nconst today = new Date(Date.now() + 7 * 3600 * 1000).toISOString().slice(0, 10);\nconst statusOf = (start, end) => (end && end < today ? 'ended' : start && start > today ? 'upcoming' : 'ongoing');\nconst h1 = doc.querySelector('main header h1, [id^=\"S:\"] header h1');\nconst facts = [...doc.querySelectorAll('aside dl > div')].map((d) => ({ label: clean(d.querySelector('dt')?.textContent), value: clean(d.querySelector('dd')?.textContent) }));\nif (!h1 || facts.length < 3) throw new Error('no promotion with slug \"' + params.slug + '\"');\nconst header = h1.closest('header');\nconst tags = [...header.querySelectorAll('span:not([aria-hidden])')].map((e) => clean(e.textContent));\nconst [organizer, dates, place, ...notes] = facts;\nconst [startDate, endDate] = [iso(dates.value), iso(dates.value.slice(10))];\nconst views = tags.map((t) => /^([\\d.,]+) lượt xem$/.exec(t)).find(Boolean);\nreturn {\n  title: clean(h1.textContent),\n  slug: params.slug,\n  url: 'https://kmttqg.vietrade.gov.vn/khuyen-mai/' + params.slug,\n  type: tags[0] || '',\n  organizer: organizer.value,\n  startDate,\n  endDate,\n  status: statusOf(startDate, endDate),\n  location: [...new Set(place.value.replace(/, Việt Nam$/, '').split(/,\\s*/))].join(', '),\n  details: [\n    ...[...doc.querySelectorAll('article dl > div')].map((d) => ({ label: clean(d.querySelector('dt')?.textContent).replace(/:$/, ''), value: clean(d.querySelector('dd')?.textContent) })),\n    ...notes,\n  ],\n  attachments: [...header.querySelectorAll('a[href*=\"/uploads/files/\"]')].map((a) => a.href),\n  views: views ? Number(views[1].replace(/\\D/g, '')) : null,\n};"
+              }
+            }
+          ]
+        }
+      ],
+      "evals": [
+        {
+          "name": "reads the offer details and the notes",
+          "input": {
+            "slug": "mua-03-loc-tang-01-hop-sua-hat-th-true-nut-180-ml"
+          },
+          "expect": [
+            {
+              "path": "title",
+              "contains": "TH true NUT"
+            },
+            {
+              "path": "organizer",
+              "nonEmpty": true
+            },
+            {
+              "path": "startDate",
+              "equals": "2026-12-13"
+            },
+            {
+              "path": "endDate",
+              "equals": "2026-12-31"
+            },
+            {
+              "path": "location",
+              "equals": "Toàn quốc"
+            },
+            {
+              "path": "details",
+              "minItems": 4
+            },
+            {
+              "path": "details[].value",
+              "nonEmpty": true
+            }
+          ]
+        },
+        {
+          "name": "reads the attached document",
+          "input": {
+            "slug": "99000d-5-mon-co-hoi-trung-iphone-18-moi-ngay"
+          },
+          "expect": [
+            {
+              "path": "organizer",
+              "contains": "Con Cưng"
+            },
+            {
+              "path": "attachments",
+              "minItems": 1
+            },
+            {
+              "path": "attachments[]",
+              "matches": "/uploads/files/.+"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "list_news",
+      "description": "News and policy articles of the portal, newest first, 10 per page. Returns title, date, summary and the slug for get_article.",
+      "effect": "read",
+      "idempotent": true,
+      "input": {
+        "type": "object",
+        "properties": {
+          "page": {
+            "type": "integer",
+            "minimum": 1,
+            "description": "From 1 (default); see totalPages"
+          }
+        },
+        "additionalProperties": false
+      },
+      "output": {
+        "type": "object",
+        "properties": {
+          "page": {
+            "type": "number"
+          },
+          "total": {
+            "type": "number",
+            "description": "Articles on the site"
+          },
+          "totalPages": {
+            "type": "number"
+          },
+          "items": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "title": {
+                  "type": "string"
+                },
+                "slug": {
+                  "type": "string",
+                  "description": "Pass it to get_article"
+                },
+                "url": {
+                  "type": "string"
+                },
+                "category": {
+                  "type": "string"
+                },
+                "date": {
+                  "type": "string",
+                  "description": "YYYY-MM-DD"
+                },
+                "summary": {
+                  "type": "string"
+                },
+                "views": {
+                  "type": [
+                    "number",
+                    "null"
+                  ],
+                  "description": "View count shown by the site"
+                }
+              },
+              "required": [
+                "title",
+                "slug",
+                "url",
+                "date"
+              ]
+            }
+          }
+        },
+        "required": [
+          "page",
+          "total",
+          "totalPages",
+          "items"
+        ]
+      },
+      "strategies": [
+        {
+          "kind": "request",
+          "request": {
+            "method": "GET",
+            "url": "https://kmttqg.vietrade.gov.vn/tin-tuc",
+            "query": {
+              "page": "{{page}}"
+            }
+          },
+          "response": {
+            "format": "html"
+          },
+          "extract": {
+            "js": "// The page is streamed: late parts sit in hidden #S:n blocks that a script moves to their <template id=\"P:n\"> (or B:n). Do the same here.\nfor (let t; (t = [...doc.querySelectorAll('template[id^=\"P:\"], template[id^=\"B:\"]')].find((e) => doc.getElementById('S:' + e.id.slice(2)))); ) {\n  const part = doc.getElementById('S:' + t.id.slice(2));\n  t.replaceWith(...part.childNodes);\n  part.remove();\n}\nconst clean = (s) => (s || '').replace(/\\s+/g, ' ').trim();\nconst iso = (s) => { const m = /(\\d{2})\\/(\\d{2})\\/(\\d{4})/.exec(s || ''); return m ? m[3] + '-' + m[2] + '-' + m[1] : ''; };\nconst items = [...doc.querySelectorAll('article')].filter((a) => a.querySelector('h2 a[href^=\"/tin-tuc/\"]')).map((a) => {\n  const link = a.querySelector('h2 a');\n  const meta = [...a.querySelectorAll('span:not([aria-hidden])')].map((e) => clean(e.textContent));\n  const views = meta.map((t) => /^([\\d.,]+) lượt xem$/.exec(t)).find(Boolean);\n  return {\n    title: clean(link.textContent),\n    slug: new URL(link.href).pathname.split('/').pop(),\n    url: link.href,\n    category: meta[0] || '',\n    date: iso(meta.find((t) => /^\\d{2}\\/\\d{2}\\/\\d{4}$/.test(t))),\n    summary: clean(a.querySelector('h2 ~ p')?.textContent),\n    views: views ? Number(views[1].replace(/\\D/g, '')) : null,\n  };\n});\nconst page = params.page || 1;\nconst count = /(\\d+)\\D*$/.exec(clean(doc.querySelector('main header h1 ~ p, [id^=\"S:\"] header h1 ~ p')?.textContent));\nif (!count) throw new Error('the news page does not say how many articles there are');\nreturn { page, total: Number(count[1]), totalPages: Math.max(1, Math.ceil(Number(count[1]) / 10)), items };"
+          }
+        },
+        {
+          "kind": "ui",
+          "steps": [
+            {
+              "open": "https://kmttqg.vietrade.gov.vn/tin-tuc?page={{page}}"
+            },
+            {
+              "wait": {
+                "target": {
+                  "css": "main article h2 a, main nav a[href*=\"page=\"]"
+                }
+              }
+            },
+            {
+              "extract": {
+                "js": "const doc = document;\nconst clean = (s) => (s || '').replace(/\\s+/g, ' ').trim();\nconst iso = (s) => { const m = /(\\d{2})\\/(\\d{2})\\/(\\d{4})/.exec(s || ''); return m ? m[3] + '-' + m[2] + '-' + m[1] : ''; };\nconst items = [...doc.querySelectorAll('article')].filter((a) => a.querySelector('h2 a[href^=\"/tin-tuc/\"]')).map((a) => {\n  const link = a.querySelector('h2 a');\n  const meta = [...a.querySelectorAll('span:not([aria-hidden])')].map((e) => clean(e.textContent));\n  const views = meta.map((t) => /^([\\d.,]+) lượt xem$/.exec(t)).find(Boolean);\n  return {\n    title: clean(link.textContent),\n    slug: new URL(link.href).pathname.split('/').pop(),\n    url: link.href,\n    category: meta[0] || '',\n    date: iso(meta.find((t) => /^\\d{2}\\/\\d{2}\\/\\d{4}$/.test(t))),\n    summary: clean(a.querySelector('h2 ~ p')?.textContent),\n    views: views ? Number(views[1].replace(/\\D/g, '')) : null,\n  };\n});\nconst page = params.page || 1;\nconst count = /(\\d+)\\D*$/.exec(clean(doc.querySelector('main header h1 ~ p, [id^=\"S:\"] header h1 ~ p')?.textContent));\nif (!count) throw new Error('the news page does not say how many articles there are');\nreturn { page, total: Number(count[1]), totalPages: Math.max(1, Math.ceil(Number(count[1]) / 10)), items };"
+              }
+            }
+          ]
+        }
+      ],
+      "evals": [
+        {
+          "name": "lists the newest articles",
+          "input": {},
+          "expect": [
+            {
+              "path": "items",
+              "minItems": 5
+            },
+            {
+              "path": "items[].title",
+              "nonEmpty": true
+            },
+            {
+              "path": "items[].date",
+              "matches": "^\\d{4}-\\d{2}-\\d{2}$"
+            },
+            {
+              "path": "page",
+              "equals": 1
+            }
+          ]
+        },
+        {
+          "name": "reads the second page",
+          "input": {
+            "page": 2
+          },
+          "expect": [
+            {
+              "path": "items",
+              "minItems": 1
+            },
+            {
+              "path": "items[].slug",
+              "nonEmpty": true
+            },
+            {
+              "path": "page",
+              "equals": 2
+            }
+          ]
+        },
+        {
+          "name": "returns no articles past the last page",
+          "input": {
+            "page": 99
+          },
+          "expect": [
+            {
+              "path": "items",
+              "maxItems": 0
+            },
+            {
+              "path": "page",
+              "equals": 99
+            },
+            {
+              "path": "total",
+              "type": "number"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "get_article",
+      "description": "The full text of one news article by slug (from list_news), with its date, original source and images.",
+      "effect": "read",
+      "idempotent": true,
+      "input": {
+        "type": "object",
+        "properties": {
+          "slug": {
+            "type": "string",
+            "minLength": 1,
+            "pattern": "^[a-z0-9-]+$",
+            "description": "From list_news, or the last part of a /tin-tuc/ URL"
+          }
+        },
+        "required": [
+          "slug"
+        ],
+        "additionalProperties": false
+      },
+      "output": {
+        "type": "object",
+        "properties": {
+          "title": {
+            "type": "string"
+          },
+          "slug": {
+            "type": "string"
+          },
+          "url": {
+            "type": "string"
+          },
+          "category": {
+            "type": "string"
+          },
+          "date": {
+            "type": "string",
+            "description": "YYYY-MM-DD"
+          },
+          "source": {
+            "type": "string",
+            "description": "Publisher the article was taken from"
+          },
+          "summary": {
+            "type": "string"
+          },
+          "text": {
+            "type": "string",
+            "description": "Plain text, one paragraph per line"
+          },
+          "images": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "views": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "description": "View count shown by the site"
+          }
+        },
+        "required": [
+          "title",
+          "slug",
+          "url",
+          "date",
+          "text"
+        ]
+      },
+      "strategies": [
+        {
+          "kind": "request",
+          "request": {
+            "method": "GET",
+            "url": "https://kmttqg.vietrade.gov.vn/tin-tuc/{{slug}}"
+          },
+          "response": {
+            "format": "html"
+          },
+          "extract": {
+            "js": "// The page is streamed: late parts sit in hidden #S:n blocks that a script moves to their <template id=\"P:n\"> (or B:n). Do the same here.\nfor (let t; (t = [...doc.querySelectorAll('template[id^=\"P:\"], template[id^=\"B:\"]')].find((e) => doc.getElementById('S:' + e.id.slice(2)))); ) {\n  const part = doc.getElementById('S:' + t.id.slice(2));\n  t.replaceWith(...part.childNodes);\n  part.remove();\n}\nconst clean = (s) => (s || '').replace(/\\s+/g, ' ').trim();\nconst iso = (s) => { const m = /(\\d{2})\\/(\\d{2})\\/(\\d{4})/.exec(s || ''); return m ? m[3] + '-' + m[2] + '-' + m[1] : ''; };\nconst h1 = [...doc.querySelectorAll('article h1')][0];\nif (!h1) throw new Error('no article with slug \"' + params.slug + '\"');\nconst article = h1.closest('article');\nconst meta = [...article.querySelectorAll(':scope > div:first-child span:not([aria-hidden])')].map((e) => clean(e.textContent));\nconst views = meta.map((t) => /^([\\d.,]+) lượt xem$/.exec(t)).find(Boolean);\nconst lead = [...article.querySelectorAll(':scope > p')];\nconst source = lead.map((p) => p.querySelector('strong')).find(Boolean);\nconst body = article.querySelector(':scope > .prose');\nif (!body) throw new Error('the article page has no body');\nconst copy = body.cloneNode(true);\nfor (const e of copy.querySelectorAll('p, div, li, tr, h1, h2, h3, h4, h5, h6, blockquote, figure, figcaption, br')) e.after('\\n');\nfor (const e of copy.querySelectorAll('td, th')) e.after(' ');\nreturn {\n  title: clean(h1.textContent),\n  slug: params.slug,\n  url: 'https://kmttqg.vietrade.gov.vn/tin-tuc/' + params.slug,\n  category: meta[0] || '',\n  date: iso(meta.find((t) => /^\\d{2}\\/\\d{2}\\/\\d{4}$/.test(t))),\n  source: source ? clean(source.textContent) : '',\n  summary: clean(lead.find((p) => !p.contains(source || null))?.textContent),\n  text: copy.textContent.split('\\n').map(clean).filter(Boolean).join('\\n'),\n  images: [...body.querySelectorAll('img')].map((i) => i.src).filter((s) => s.startsWith('http')),\n  views: views ? Number(views[1].replace(/\\D/g, '')) : null,\n};"
+          }
+        },
+        {
+          "kind": "ui",
+          "steps": [
+            {
+              "open": "https://kmttqg.vietrade.gov.vn/tin-tuc/{{slug}}"
+            },
+            {
+              "wait": {
+                "target": {
+                  "css": "article .prose, .next-error-h1"
+                }
+              }
+            },
+            {
+              "extract": {
+                "js": "const doc = document;\nconst clean = (s) => (s || '').replace(/\\s+/g, ' ').trim();\nconst iso = (s) => { const m = /(\\d{2})\\/(\\d{2})\\/(\\d{4})/.exec(s || ''); return m ? m[3] + '-' + m[2] + '-' + m[1] : ''; };\nconst h1 = [...doc.querySelectorAll('article h1')][0];\nif (!h1) throw new Error('no article with slug \"' + params.slug + '\"');\nconst article = h1.closest('article');\nconst meta = [...article.querySelectorAll(':scope > div:first-child span:not([aria-hidden])')].map((e) => clean(e.textContent));\nconst views = meta.map((t) => /^([\\d.,]+) lượt xem$/.exec(t)).find(Boolean);\nconst lead = [...article.querySelectorAll(':scope > p')];\nconst source = lead.map((p) => p.querySelector('strong')).find(Boolean);\nconst body = article.querySelector(':scope > .prose');\nif (!body) throw new Error('the article page has no body');\nconst copy = body.cloneNode(true);\nfor (const e of copy.querySelectorAll('p, div, li, tr, h1, h2, h3, h4, h5, h6, blockquote, figure, figcaption, br')) e.after('\\n');\nfor (const e of copy.querySelectorAll('td, th')) e.after(' ');\nreturn {\n  title: clean(h1.textContent),\n  slug: params.slug,\n  url: 'https://kmttqg.vietrade.gov.vn/tin-tuc/' + params.slug,\n  category: meta[0] || '',\n  date: iso(meta.find((t) => /^\\d{2}\\/\\d{2}\\/\\d{4}$/.test(t))),\n  source: source ? clean(source.textContent) : '',\n  summary: clean(lead.find((p) => !p.contains(source || null))?.textContent),\n  text: copy.textContent.split('\\n').map(clean).filter(Boolean).join('\\n'),\n  images: [...body.querySelectorAll('img')].map((i) => i.src).filter((s) => s.startsWith('http')),\n  views: views ? Number(views[1].replace(/\\D/g, '')) : null,\n};"
+              }
+            }
+          ]
+        }
+      ],
+      "evals": [
+        {
+          "name": "reads the 2026 launch article",
+          "input": {
+            "slug": "phat-dong-chuong-trinh-khuyen-mai-tap-trung-quoc-gia-2026"
+          },
+          "expect": [
+            {
+              "path": "title",
+              "contains": "Khuyến mại tập trung quốc gia 2026"
+            },
+            {
+              "path": "date",
+              "equals": "2026-12-02"
+            },
+            {
+              "path": "source",
+              "equals": "tapchivietduc.vn"
+            },
+            {
+              "path": "summary",
+              "nonEmpty": true
+            },
+            {
+              "path": "text",
+              "contains": "2210/QĐ-BCT"
+            }
+          ]
+        },
+        {
+          "name": "reads an article from another source",
+          "input": {
+            "slug": "tp-ho-chi-minh-kich-hoat-mua-mua-sam-ket-noi-uu-dai-qr-den-nguoi-dan"
+          },
+          "expect": [
+            {
+              "path": "title",
+              "contains": "QR"
+            },
+            {
+              "path": "text",
+              "nonEmpty": true
+            },
+            {
+              "path": "source",
+              "nonEmpty": true
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "list_videos",
+      "description": "The videos on the portal's home page about the national promotion programme, with their YouTube links.",
+      "effect": "read",
+      "idempotent": true,
+      "input": {
+        "type": "object",
+        "properties": {},
+        "additionalProperties": false
+      },
+      "output": {
+        "type": "object",
+        "properties": {
+          "items": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "title": {
+                  "type": "string"
+                },
+                "date": {
+                  "type": "string",
+                  "description": "YYYY-MM-DD"
+                },
+                "description": {
+                  "type": "string"
+                },
+                "url": {
+                  "type": "string",
+                  "description": "YouTube link"
+                },
+                "thumbnail": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "title",
+                "thumbnail"
+              ]
+            }
+          }
+        },
+        "required": [
+          "items"
+        ]
+      },
+      "strategies": [
+        {
+          "kind": "request",
+          "request": {
+            "method": "GET",
+            "url": "https://kmttqg.vietrade.gov.vn/"
+          },
+          "response": {
+            "format": "html"
+          },
+          "extract": {
+            "js": "// The page carries its data as Next.js flight rows; read one JSON array out of them.\nconst flight = [...doc.scripts].map((s) => /^self\\.__next_f\\.push\\((\\[1,[\\s\\S]*\\])\\)\\s*;?$/.exec(s.textContent.trim())).filter(Boolean).map((m) => JSON.parse(m[1])[1]).join('');\nconst readArray = (key) => {\n  const at = flight.indexOf('\"' + key + '\":[');\n  if (at < 0) throw new Error('the page has no ' + key + ' data');\n  const from = at + key.length + 3;\n  let depth = 0;\n  let quoted = false;\n  for (let i = from; i < flight.length; i++) {\n    const c = flight[i];\n    if (quoted) {\n      if (c === '\\\\') i++;\n      else if (c === '\"') quoted = false;\n    } else if (c === '\"') quoted = true;\n    else if (c === '[' || c === '{') depth++;\n    else if ((c === ']' || c === '}') && --depth === 0) return JSON.parse(flight.slice(from, i + 1));\n  }\n  throw new Error('the ' + key + ' data is cut off');\n};\n// \"$undefined\" is a missing value and \"$1f\" points at a long text stored in its own row (1f:T<bytes>,<text>).\nconst text = (v) => {\n  if (typeof v !== 'string' || v === '$undefined') return '';\n  const ref = /^\\$([0-9a-f]+)$/.exec(v);\n  if (!ref) return (v.startsWith('$$') ? v.slice(1) : v).trim();\n  const row = new RegExp('(?:^|\\\\n)' + ref[1] + ':T([0-9a-f]+),').exec(flight);\n  if (!row) return '';\n  const start = row.index + row[0].length;\n  return new TextDecoder().decode(new TextEncoder().encode(flight.slice(start)).slice(0, parseInt(row[1], 16))).trim();\n};\nreturn {\n  items: readArray('videos').map((v) => ({\n    title: text(v.title),\n    date: text(v.published_at),\n    description: text(v.description),\n    url: text(v.youtube_id) ? 'https://www.youtube.com/watch?v=' + text(v.youtube_id) : text(v.video_url),\n    thumbnail: text(v.thumbnail) ? new URL(text(v.thumbnail), 'https://kmttqg.vietrade.gov.vn').href : '',\n  })),\n};"
+          }
+        },
+        {
+          "kind": "ui",
+          "steps": [
+            {
+              "open": "https://kmttqg.vietrade.gov.vn/"
+            },
+            {
+              "wait": {
+                "target": {
+                  "css": "main section a[href=\"/video\"]"
+                }
+              }
+            },
+            {
+              "extract": {
+                "js": "const clean = (s) => (s || '').replace(/\\s+/g, ' ').trim();\nconst more = document.querySelector('main section a[href=\"/video\"]');\nconst items = [...(more ? more.closest('section') : document).querySelectorAll('button')].filter((b) => b.querySelector('img') && b.querySelector('p')).map((b) => {\n  const thumbnail = b.querySelector('img').src;\n  const id = /\\/vi\\/([\\w-]+)\\//.exec(thumbnail);\n  return { title: clean(b.querySelector('p').textContent), thumbnail, ...(id ? { url: 'https://www.youtube.com/watch?v=' + id[1] } : {}) };\n});\nreturn { items };"
+              }
+            }
+          ]
+        }
+      ],
+      "evals": [
+        {
+          "name": "lists the home page videos",
+          "input": {},
+          "expect": [
+            {
+              "path": "items",
+              "minItems": 1
+            },
+            {
+              "path": "items[].title",
+              "nonEmpty": true
+            }
+          ]
+        }
+      ]
+    }
+  ]
+}

@@ -1,0 +1,8 @@
+{
+  "mcpServers": {
+    "mcp-kmttqg": {
+      "command": "bun",
+      "args": ["bin/serve.ts", "serve", "--builder"]
+    }
+  }
+}
