@@ -11,14 +11,15 @@ An MCP server for [kmttqg.vietrade.gov.vn](https://kmttqg.vietrade.gov.vn/), the
 
 ## Install
 
-From a checkout of this repository:
+Until this package is on npm, run it from GitHub with bun:
 
 ```sh
-bun install
-claude mcp add mcp-kmttqg -- bun "$PWD/bin/serve.ts" serve   # Claude Code; other clients: the same command and args
-bun bin/serve.ts eval                                        # prove the tools work on this machine
-bun bin/serve.ts doctor                                      # check agent-browser, Chrome, the keychain and saved state
+claude mcp add mcp-kmttqg -- bunx github:cuongtranba/mcp-kmttqg serve   # Claude Code; other clients: command "bunx", args ["github:cuongtranba/mcp-kmttqg", "serve"]
+bunx github:cuongtranba/mcp-kmttqg eval                                 # prove the tools work on this machine
+bunx github:cuongtranba/mcp-kmttqg doctor                               # check agent-browser, Chrome, the keychain and saved state
 ```
+
+From a checkout, use `bun install` and then `bun bin/serve.ts <command>`.
 
 ## Tools
 
